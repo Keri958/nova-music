@@ -14,12 +14,13 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.*
+import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.setPadding
 import kotlin.math.PI
 import kotlin.math.sin
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
     private data class Track(val uri: Uri, val name: String)
     private val tracks = mutableListOf<Track>()
     private var index = -1
