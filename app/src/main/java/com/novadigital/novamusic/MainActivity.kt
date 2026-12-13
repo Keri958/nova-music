@@ -399,7 +399,7 @@ class MainActivity : ComponentActivity() {
         val speeds = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
         val labels = speeds.map { it.toString() + "×" }.toTypedArray()
         AlertDialog.Builder(this).setTitle("Playback speed").setItems(labels) { _, which ->
-            controller?.setPlaybackSpeed(speeds[which], 1f)
+            controller?.setPlaybackSpeed(speeds[which])
             status.text = "Playback speed: " + labels[which]
         }.show()
     }
