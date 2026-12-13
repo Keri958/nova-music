@@ -44,6 +44,8 @@ class MainActivity : ComponentActivity() {
     private var seeking = false
     private var lastPersistAt = 0L
     private var driving = false
+    private var libraryQuery = ""
+    private var sortLibraryByTitle = false
     private val prefs by lazy { getSharedPreferences("nova_music", MODE_PRIVATE) }
 
     private val picker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { selected ->
@@ -159,6 +161,20 @@ class MainActivity : ComponentActivity() {
         utilities.addView(button("PLAYBACK SPEED") { showPlaybackSpeed() })
         root.addView(utilities)
         root.addView(label("MY OFFLINE LIBRARY", 13f, 0xFFB69CFF.toInt()))
+        val search = EditText(this).apply {
+            hint = "Search your songs"
+            setSingleLine(true)
+            setTextColor(-1)
+            setHintTextColor(0xFF9B98A8.toInt())
+            setOnEditorActionListener { _, _, _ -> false }
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) { libraryQuery = text?.toString().orEmpty(); renderLibrary() }
+                override fun afterTextChanged(text: android.text.Editable?) {}
+            })
+        }
+        root.addView(search)
+        root.addView(button("SORT A–Z / ORIGINAL ORDER") { sortLibraryByTitle = !sortLibraryByTitle; renderLibrary() })
         val scroll = ScrollView(this)
         library = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(library)
@@ -263,7 +279,11 @@ class MainActivity : ComponentActivity() {
         if (!::library.isInitialized) return
         library.removeAllViews()
         if (tracks.isEmpty()) library.addView(TextView(this).apply { text = "Your songs will appear here."; setTextColor(-1); setPadding(12) })
-        tracks.forEachIndexed { i, track ->
+        val visibleTracks = tracks.withIndex().filter { it.value.name.contains(libraryQuery, ignoreCase = true) }
+            .let { if (sortLibraryByTitle) it.sortedBy { entry -> entry.value.name.lowercase() } else it }
+        visibleTracks.forEach { entry ->
+            val i = entry.index
+            val track = entry.value
             val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
             row.addView(Button(this).apply {
                 text = (if (controller?.currentMediaItemIndex == i) "▶  " else "♪  ") + track.name
