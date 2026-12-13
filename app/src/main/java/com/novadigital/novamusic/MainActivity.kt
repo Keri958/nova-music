@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity() {
     private data class Track(val uri: Uri, val name: String)
     private val tracks = mutableListOf<Track>()
     private val favourites = mutableSetOf<String>()
+    private val playlists = linkedMapOf<String, MutableList<String>>()
     private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var sleepTimer: CountDownTimer? = null
@@ -126,6 +127,7 @@ class MainActivity : ComponentActivity() {
         modes.addView(button("SHUFFLE") { controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled; status.text = if (it.shuffleModeEnabled) "Shuffle on" else "Shuffle off" } })
         modes.addView(button("REPEAT") { controller?.let { it.repeatMode = (it.repeatMode + 1) % 3; status.text = listOf("Repeat off", "Repeat one", "Repeat all")[it.repeatMode] } })
         modes.addView(button("♥ FAVOURITE") { toggleFavourite() })
+        modes.addView(button("PLAYLISTS") { showPlaylists() })
         root.addView(modes)
         root.addView(label("VOLUME · SAFE LISTENING", 12f, 0xFFB69CFF.toInt()))
         volume = SeekBar(this).apply {
@@ -233,6 +235,48 @@ class MainActivity : ComponentActivity() {
         } })
     }
 
+    private fun showPlaylists() {
+        val names = playlists.keys.toList()
+        AlertDialog.Builder(this).setTitle("Your playlists")
+            .setItems((names + "＋ Create playlist").toTypedArray()) { _, which ->
+                if (which == names.size) createPlaylist()
+                else {
+                    val chosen = playlists[names[which]].orEmpty().mapNotNull { key -> tracks.find { it.uri.toString() == key } }
+                    if (chosen.isEmpty()) status.text = "This playlist has no available songs."
+                    else {
+                        val items = chosen.map { track -> MediaItem.Builder().setUri(track.uri).setMediaMetadata(MediaMetadata.Builder().setTitle(track.name).build()).build() }
+                        controller?.setMediaItems(items)
+                        controller?.prepare()
+                        controller?.play()
+                        status.text = "Playing playlist: " + names[which]
+                    }
+                }
+            }.setNegativeButton("Close", null).show()
+    }
+
+    private fun createPlaylist() {
+        val nameInput = EditText(this).apply { hint = "Playlist name"; setSingleLine(true) }
+        AlertDialog.Builder(this).setTitle("New playlist").setView(nameInput)
+            .setPositiveButton("Choose songs") { _, _ ->
+                val name = nameInput.text.toString().trim()
+                if (name.isBlank()) { status.text = "Enter a playlist name."; return@setPositiveButton }
+                val checked = BooleanArray(tracks.size)
+                AlertDialog.Builder(this).setTitle("Add songs to " + name)
+                    .setMultiChoiceItems(tracks.map { it.name }.toTypedArray(), checked) { _, which, selected -> checked[which] = selected }
+                    .setPositiveButton("Save") { _, _ ->
+                        playlists[name] = tracks.filterIndexed { i, _ -> checked[i] }.map { it.uri.toString() }.toMutableList()
+                        savePlaylists()
+                        status.text = "Playlist saved: " + name
+                    }.setNegativeButton("Cancel", null).show()
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun savePlaylists() {
+        val json = JSONObject()
+        playlists.forEach { (name, uris) -> json.put(name, JSONArray(uris)) }
+        prefs.edit().putString("playlists", json.toString()).apply()
+    }
+
     private fun toggleFavourite() {
         val c = controller ?: return
         val uri = c.currentMediaItem?.localConfiguration?.uri?.toString() ?: return
@@ -319,6 +363,13 @@ class MainActivity : ComponentActivity() {
 
     private fun loadLibrary() {
         favourites.addAll(prefs.getStringSet("favourites", emptySet()) ?: emptySet())
+        try {
+            val saved = JSONObject(prefs.getString("playlists", "{}"))
+            saved.keys().forEach { name ->
+                val values = saved.getJSONArray(name)
+                playlists[name] = (0 until values.length()).map { values.getString(it) }.toMutableList()
+            }
+        } catch (_: Exception) {}
         try {
             val json = JSONArray(prefs.getString("library", "[]"))
             for (i in 0 until json.length()) {
