@@ -20,9 +20,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
-import android.media.audiofx.BassBoost
-import android.media.audiofx.Equalizer
-import android.media.audiofx.Virtualizer
 import android.app.AlertDialog
 import android.os.CountDownTimer
 import org.json.JSONArray
@@ -36,9 +33,6 @@ class MainActivity : ComponentActivity() {
     private val favourites = mutableSetOf<String>()
     private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
-    private var equalizer: Equalizer? = null
-    private var bass: BassBoost? = null
-    private var virtualizer: Virtualizer? = null
     private var sleepTimer: CountDownTimer? = null
     private var sleepEndAt = 0L
     private val handler = Handler(Looper.getMainLooper())
@@ -248,42 +242,30 @@ class MainActivity : ComponentActivity() {
         renderLibrary()
     }
 
-    private fun attachEffects(session: Int) {
-        try {
-            equalizer?.release(); bass?.release(); virtualizer?.release()
-            equalizer = Equalizer(0, session).apply { enabled = true }
-            bass = BassBoost(0, session).apply { setStrength(350); enabled = false }
-            virtualizer = Virtualizer(0, session).apply { setStrength(350); enabled = false }
-        } catch (_: Exception) { status.text = "Some sound effects are not supported on this device." }
-    }
-
     private fun showEqualizer() {
-        val eq = equalizer
-        if (eq == null) {
-            val session = PlaybackService.activeAudioSessionId
-            if (session == 0) { status.text = "Start a song first."; return }
-            attachEffects(session)
-        }
-        val active = equalizer ?: return
-        val names = (0 until active.numberOfPresets).map { active.getPresetName(it.toShort()) }
-        if (names.isEmpty()) { status.text = "No equalizer presets available."; return }
-        AlertDialog.Builder(this).setTitle("Equalizer presets").setItems(names.toTypedArray()) { _, which ->
-            try { active.usePreset(which.toShort()); status.text = "Equalizer: " + names[which] } catch (_: Exception) { status.text = "Preset unavailable" }
+        val presets = PlaybackService.equalizerPresets()
+        if (presets.isEmpty()) { status.text = "Start a song first, or equalizer is unavailable."; return }
+        AlertDialog.Builder(this).setTitle("Equalizer presets").setItems(presets.toTypedArray()) { _, which ->
+            status.text = if (PlaybackService.selectEqualizerPreset(which)) "Equalizer: " + presets[which] else "Preset unavailable"
         }.show()
     }
 
     private fun toggleBass() {
-        val session = controller?.audioSessionId ?: 0
-        if (session == 0) { status.text = "Start a song first."; return }
-        if (bass == null) attachEffects(session)
-        bass?.let { it.enabled = !it.enabled; status.text = if (it.enabled) "Bass boost enabled" else "Bass boost disabled" }
+        val enabled = PlaybackService.toggleBass()
+        status.text = when (enabled) {
+            true -> "Bass boost enabled"
+            false -> "Bass boost disabled"
+            null -> "Start a song first, or bass boost is unsupported."
+        }
     }
 
     private fun toggleVirtualizer() {
-        val session = controller?.audioSessionId ?: 0
-        if (session == 0) { status.text = "Start a song first."; return }
-        if (virtualizer == null) attachEffects(session)
-        virtualizer?.let { it.enabled = !it.enabled; status.text = if (it.enabled) "Virtualizer enabled" else "Virtualizer disabled" }
+        val enabled = PlaybackService.toggleVirtualizer()
+        status.text = when (enabled) {
+            true -> "3D virtualizer enabled"
+            false -> "3D virtualizer disabled"
+            null -> "Start a song first, or virtualizer is unsupported."
+        }
     }
 
     private fun showSleepTimer() {
@@ -355,7 +337,6 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         handler.removeCallbacks(progress)
         sleepTimer?.cancel()
-        equalizer?.release(); bass?.release(); virtualizer?.release()
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controller = null
         super.onDestroy()
