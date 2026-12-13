@@ -2,6 +2,7 @@ package com.novadigital.novamusic
 
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
 import android.net.Uri
 import android.os.Handler
@@ -32,6 +33,7 @@ class PlaybackService : MediaSessionService() {
         private var equalizer: Equalizer? = null
         private var bass: BassBoost? = null
         private var virtualizer: Virtualizer? = null
+        private var loudness: LoudnessEnhancer? = null
 
         private fun prepareEffects(sessionId: Int) {
             if (sessionId <= 0 || activeAudioSessionId == sessionId && equalizer != null) return
@@ -40,6 +42,7 @@ class PlaybackService : MediaSessionService() {
                 equalizer = Equalizer(0, sessionId).apply { enabled = true }
                 bass = BassBoost(0, sessionId).apply { setStrength(350); enabled = false }
                 virtualizer = Virtualizer(0, sessionId).apply { setStrength(350); enabled = false }
+                loudness = LoudnessEnhancer(sessionId).apply { setTargetGain(600); enabled = false }
                 activeAudioSessionId = sessionId
             } catch (_: Exception) { releaseEffects() }
         }
@@ -48,7 +51,8 @@ class PlaybackService : MediaSessionService() {
             try { equalizer?.release() } catch (_: Exception) {}
             try { bass?.release() } catch (_: Exception) {}
             try { virtualizer?.release() } catch (_: Exception) {}
-            equalizer = null; bass = null; virtualizer = null
+            try { loudness?.release() } catch (_: Exception) {}
+            equalizer = null; bass = null; virtualizer = null; loudness = null
         }
 
         fun equalizerPresets(): List<String> {
@@ -69,6 +73,12 @@ class PlaybackService : MediaSessionService() {
 
         fun toggleVirtualizer(): Boolean? {
             val effect = virtualizer ?: return null
+            return try { effect.enabled = !effect.enabled; effect.enabled } catch (_: Exception) { null }
+        }
+
+        // Adds a moderate, session-level loudness lift. This is not ReplayGain metadata normalization.
+        fun toggleLoudness(): Boolean? {
+            val effect = loudness ?: return null
             return try { effect.enabled = !effect.enabled; effect.enabled } catch (_: Exception) { null }
         }
 
