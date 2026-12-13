@@ -175,7 +175,13 @@ class MainActivity : ComponentActivity() {
                 controller = controllerFuture?.get()
                 controller?.addListener(object : Player.Listener {
                     override fun onIsPlayingChanged(isPlaying: Boolean) { play.text = if (isPlaying) "PAUSE" else "PLAY" }
-                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { title.text = mediaItem?.mediaMetadata?.title ?: "NOVA MUSIC"; renderLibrary() }
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                        title.text = mediaItem?.mediaMetadata?.title ?: "NOVA MUSIC"
+                        val pending = prefs.getInt("play_next_count", 0)
+                        if (pending > 0) prefs.edit().putInt("play_next_count", pending - 1).apply()
+                        persistControllerQueue()
+                        renderLibrary()
+                    }
                     override fun onPlayerError(error: androidx.media3.common.PlaybackException) { status.text = "This audio file could not be played. Try another file."; play.text = "PLAY" }
                 })
                 controller?.volume = volume.progress / 100f
@@ -191,6 +197,7 @@ class MainActivity : ComponentActivity() {
             MediaItem.Builder().setUri(track.uri).setMediaMetadata(MediaMetadata.Builder().setTitle(track.name).build()).build()
         }
         persistQueue(items, i)
+        prefs.edit().putInt("play_next_count", 0).apply()
         c.setMediaItems(items, i, 0L)
         c.prepare()
         c.play()
@@ -217,9 +224,18 @@ class MainActivity : ComponentActivity() {
         val item = MediaItem.Builder().setUri(track.uri)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(track.name).build())
             .build()
-        val insertAt = if (c.mediaItemCount == 0 || c.currentMediaItemIndex < 0) 0
-            else (c.currentMediaItemIndex + 1).coerceAtMost(c.mediaItemCount)
+        if (c.mediaItemCount == 0) {
+            c.setMediaItem(item)
+            c.prepare()
+            c.play()
+            persistControllerQueue()
+            status.text = "Playing selected song."
+            return
+        }
+        val pending = prefs.getInt("play_next_count", 0)
+        val insertAt = (c.currentMediaItemIndex + 1 + pending).coerceAtMost(c.mediaItemCount)
         c.addMediaItem(insertAt, item)
+        prefs.edit().putInt("play_next_count", pending + 1).apply()
         persistControllerQueue()
         status.text = "Added to Play Next. Your active queue is preserved."
     }
@@ -292,6 +308,7 @@ class MainActivity : ComponentActivity() {
                     else {
                         val items = chosen.map { track -> MediaItem.Builder().setUri(track.uri).setMediaMetadata(MediaMetadata.Builder().setTitle(track.name).build()).build() }
                         persistQueue(items, 0)
+                        prefs.edit().putInt("play_next_count", 0).apply()
                         controller?.setMediaItems(items)
                         controller?.prepare()
                         controller?.play()
