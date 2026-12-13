@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -27,6 +28,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.max
 
+@OptIn(UnstableApi::class)
 class MainActivity : ComponentActivity() {
     private data class Track(val uri: Uri, val name: String)
     private val tracks = mutableListOf<Track>()
@@ -113,7 +115,7 @@ class MainActivity : ComponentActivity() {
         root.addView(button("＋  ADD OFFLINE MUSIC") { picker.launch(arrayOf("audio/*")) })
         seek = SeekBar(this).apply { setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onStartTrackingTouch(bar: SeekBar?) { seeking = true }
-            override fun onStopTrackingTouch(bar: SeekBar?) { controller?.seekTo(progress); seeking = false }
+            override fun onStopTrackingTouch(bar: SeekBar?) { controller?.seekTo(bar?.progress?.toLong() ?: 0L); seeking = false }
             override fun onProgressChanged(bar: SeekBar?, value: Int, user: Boolean) {}
         }) }
         root.addView(seek)
