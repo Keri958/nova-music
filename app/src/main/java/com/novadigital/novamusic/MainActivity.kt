@@ -208,6 +208,35 @@ class MainActivity : ComponentActivity() {
         prefs.edit().putString("queue", json.toString()).putInt("queue_index", startIndex).putLong("resume_position", 0L).apply()
     }
 
+
+    // Inserts a song after the current item without replacing the active playlist.
+    private fun addPlayNext(index: Int) {
+        val c = controller ?: return
+        if (index !in tracks.indices) return
+        val track = tracks[index]
+        val item = MediaItem.Builder().setUri(track.uri)
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(track.name).build())
+            .build()
+        val insertAt = if (c.mediaItemCount == 0 || c.currentMediaItemIndex < 0) 0
+            else (c.currentMediaItemIndex + 1).coerceAtMost(c.mediaItemCount)
+        c.addMediaItem(insertAt, item)
+        persistControllerQueue()
+        status.text = "Added to Play Next. Your active queue is preserved."
+    }
+
+    private fun persistControllerQueue() {
+        val c = controller ?: return
+        val json = JSONArray()
+        for (i in 0 until c.mediaItemCount) {
+            val item = c.getMediaItemAt(i)
+            val uri = item.localConfiguration?.uri?.toString() ?: continue
+            json.put(JSONObject().put("uri", uri)
+                .put("title", item.mediaMetadata.title?.toString() ?: "Local audio"))
+        }
+        prefs.edit().putString("queue", json.toString())
+            .putInt("queue_index", c.currentMediaItemIndex.coerceAtLeast(0)).apply()
+    }
+
     private fun togglePlayback() {
         val c = controller ?: return
         if (c.isPlaying) c.pause() else if (c.mediaItemCount > 0) c.play() else if (tracks.isNotEmpty()) playTrack(0) else picker.launch(arrayOf("audio/*"))
@@ -224,6 +253,10 @@ class MainActivity : ComponentActivity() {
                 isAllCaps = false
                 setOnClickListener { playTrack(i) }
             }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(Button(this).apply {
+                text = "NEXT"
+                setOnClickListener { addPlayNext(i) }
+            })
             row.addView(Button(this).apply {
                 text = if (favourites.contains(track.uri.toString())) "♥" else "♡"
                 setOnClickListener {
