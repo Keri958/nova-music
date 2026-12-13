@@ -1,176 +1,360 @@
 package com.novadigital.novamusic
 
-import android.app.Activity
-import android.app.AlertDialog
-import android.media.AudioAttributes
-import android.media.MediaPlayer
-import android.media.audiofx.BassBoost
-import android.media.audiofx.Equalizer
-import android.media.audiofx.Virtualizer
+import android.Manifest
+import android.content.ComponentName
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
-import android.view.View
 import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.view.setPadding
-import kotlin.math.PI
-import kotlin.math.sin
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import android.media.audiofx.BassBoost
+import android.media.audiofx.Equalizer
+import android.media.audiofx.Virtualizer
+import android.app.AlertDialog
+import android.os.CountDownTimer
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.max
 
 class MainActivity : ComponentActivity() {
     private data class Track(val uri: Uri, val name: String)
     private val tracks = mutableListOf<Track>()
-    private var index = -1
-    private var player: MediaPlayer? = null
-    private var eightD = false
+    private val favourites = mutableSetOf<String>()
+    private var controller: MediaController? = null
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var equalizer: Equalizer? = null
     private var bass: BassBoost? = null
     private var virtualizer: Virtualizer? = null
-    private var equalizer: Equalizer? = null
+    private var sleepTimer: CountDownTimer? = null
+    private var sleepEndAt = 0L
     private val handler = Handler(Looper.getMainLooper())
-    private var phase = 0.0
     private lateinit var title: TextView
     private lateinit var status: TextView
-    private lateinit var list: LinearLayout
-    private lateinit var playButton: Button
-    private val picker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        uris.forEach { uri ->
+    private lateinit var time: TextView
+    private lateinit var library: LinearLayout
+    private lateinit var play: Button
+    private lateinit var seek: SeekBar
+    private lateinit var volume: SeekBar
+    private var seeking = false
+    private var driving = false
+    private val prefs by lazy { getSharedPreferences("nova_music", MODE_PRIVATE) }
+
+    private val picker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { selected ->
+        selected.forEach { uri ->
             try { contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
-            val name = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: "Local audio"
-            if (tracks.none { it.uri == uri }) tracks.add(Track(uri, name))
+            if (tracks.none { it.uri == uri }) tracks.add(Track(uri, displayName(uri)))
         }
-        refreshList()
-        if (index < 0 && tracks.isNotEmpty()) selectTrack(0)
+        saveLibrary()
+        renderLibrary()
+        if (controller?.mediaItemCount == 0 && tracks.isNotEmpty()) playTrack(0)
     }
-    private val spatial = object : Runnable {
+
+    private val permissionRequest = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    private val progress = object : Runnable {
         override fun run() {
-            if (eightD && player?.isPlaying == true) {
-                phase += 0.045
-                val pan = sin(phase).toFloat()
-                val left = (1f - pan) / 2f
-                val right = (1f + pan) / 2f
-                player?.setVolume(left, right)
+            val c = controller
+            if (c != null && !seeking) {
+                val duration = c.duration.coerceAtLeast(0L)
+                seek.max = duration.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                seek.progress = c.currentPosition.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                time.text = formatTime(c.currentPosition) + " / " + if (duration > 0) formatTime(duration) else "--:--"
+                play.text = if (c.isPlaying) "PAUSE" else "PLAY"
+                title.text = c.mediaMetadata.title?.toString() ?: "Choose music stored on your phone"
             }
-            handler.postDelayed(this, 45)
+            handler.postDelayed(this, 500)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(10, 10, 18)
-        window.navigationBarColor = android.graphics.Color.rgb(10, 10, 18)
+        window.statusBarColor = 0xFF0A0A12.toInt()
+        window.navigationBarColor = 0xFF0A0A12.toInt()
+        loadLibrary()
+        requestNotificationPermission()
+        buildInterface()
+        connectPlayback()
+        handler.post(progress)
+    }
+
+    private fun requestNotificationPermission() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            permissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private fun buildInterface() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(22)
-            setBackgroundColor(android.graphics.Color.rgb(10, 10, 18))
+            setPadding(18, 18, 18, 12)
+            setBackgroundColor(0xFF0A0A12.toInt())
         }
-        fun text(value: String, size: Float, color: Int = 0xFFFFFFFF.toInt()) = TextView(this).apply {
-            this.text = value; textSize = size; setTextColor(color); gravity = Gravity.CENTER
+        fun label(value: String, size: Float, color: Int = -1) = TextView(this).apply {
+            text = value; textSize = size; setTextColor(color); gravity = Gravity.CENTER
+            setPadding(4, 7, 4, 7)
         }
-        root.addView(text("NOVA MUSIC", 27f, 0xFFB69CFF.toInt()))
-        root.addView(text("YOUR MUSIC. YOUR PHONE. YOUR FREEDOM.", 10f, 0xFF9B98A8.toInt()))
-        title = text("Choose music stored on your phone", 18f)
+        fun button(value: String, action: () -> Unit) = Button(this).apply { text = value; setOnClickListener { action() } }
+        root.addView(label("NOVA MUSIC", 27f, 0xFFB69CFF.toInt()))
+        root.addView(label("YOUR MUSIC. YOUR PHONE. YOUR FREEDOM.", 10f, 0xFF9B98A8.toInt()))
+        title = label("Choose music stored on your phone", 19f)
         root.addView(title)
-        status = text("Offline player • No account • No streaming data", 12f, 0xFFB7B4C4.toInt())
+        status = label("Offline library • Background playback • No account", 11f, 0xFFB7B4C4.toInt())
         root.addView(status)
-        val choose = Button(this).apply { text = "＋  ADD OFFLINE MUSIC"; setOnClickListener { picker.launch(arrayOf("audio/*")) } }
-        root.addView(choose)
-        val controls = LinearLayout(this).apply { gravity = Gravity.CENTER; orientation = LinearLayout.HORIZONTAL }
-        fun button(label: String, action: () -> Unit): Button = Button(this).apply { text = label; setOnClickListener { action() } }
-        controls.addView(button("PREVIOUS") { if (tracks.isNotEmpty()) selectTrack((index - 1 + tracks.size) % tracks.size) })
-        playButton = button("PLAY") { togglePlayback() }
-        controls.addView(playButton)
-        controls.addView(button("NEXT") { if (tracks.isNotEmpty()) selectTrack((index + 1) % tracks.size) })
+        root.addView(button("＋  ADD OFFLINE MUSIC") { picker.launch(arrayOf("audio/*")) })
+        seek = SeekBar(this).apply { setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onStartTrackingTouch(bar: SeekBar?) { seeking = true }
+            override fun onStopTrackingTouch(bar: SeekBar?) { controller?.seekTo(progress); seeking = false }
+            override fun onProgressChanged(bar: SeekBar?, value: Int, user: Boolean) {}
+        }) }
+        root.addView(seek)
+        time = label("00:00 / --:--", 11f, 0xFFB7B4C4.toInt())
+        root.addView(time)
+        val controls = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        controls.addView(button("PREV") { controller?.seekToPreviousMediaItem() })
+        play = button("PLAY") { togglePlayback() }
+        controls.addView(play)
+        controls.addView(button("NEXT") { controller?.seekToNextMediaItem() })
         root.addView(controls)
         val modes = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        modes.addView(button("NORMAL STEREO") { set8D(false) })
-        modes.addView(button("✦ 8D MODE") { set8D(!eightD) })
+        modes.addView(button("SHUFFLE") { controller?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled; status.text = if (it.shuffleModeEnabled) "Shuffle on" else "Shuffle off" } })
+        modes.addView(button("REPEAT") { controller?.let { it.repeatMode = (it.repeatMode + 1) % 3; status.text = listOf("Repeat off", "Repeat one", "Repeat all")[it.repeatMode] } })
+        modes.addView(button("♥ FAVOURITE") { toggleFavourite() })
         root.addView(modes)
-        root.addView(text("SOUND ENHANCEMENT", 13f, 0xFFB69CFF.toInt()))
-        root.addView(button("BASS BOOST: ON / OFF") { toggleBass() })
-        root.addView(button("3D VIRTUALIZER: ON / OFF") { toggleVirtualizer() })
-        root.addView(button("EQUALIZER PRESETS") { showEqualizer() })
-        root.addView(button("SLEEP TIMER · 30 MIN") {
-            handler.postDelayed({ pausePlayback() }, 30 * 60 * 1000L)
-            status.text = "Sleep timer set for 30 minutes"
-        })
-        root.addView(text("MY OFFLINE LIBRARY", 14f, 0xFFB69CFF.toInt()))
-        val scroll = ScrollView(this)
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        scroll.addView(list)
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(text("Listen comfortably. Keep volume at a safe level.", 11f, 0xFF9B98A8.toInt()))
-        setContentView(root)
-        handler.post(spatial)
-    }
-
-    private fun refreshList() {
-        list.removeAllViews()
-        if (tracks.isEmpty()) {
-            list.addView(TextView(this).apply { text = "Your songs will appear here."; setTextColor(-1); setPadding(12) })
-        }
-        tracks.forEachIndexed { i, track ->
-            list.addView(Button(this).apply {
-                text = (if (i == index) "▶  " else "♪  ") + track.name
-                setOnClickListener { selectTrack(i) }
+        root.addView(label("VOLUME · SAFE LISTENING", 12f, 0xFFB69CFF.toInt()))
+        volume = SeekBar(this).apply {
+            max = 100; progress = prefs.getInt("volume", 70).coerceAtMost(75)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+                override fun onProgressChanged(bar: SeekBar?, value: Int, user: Boolean) {
+                    val safe = value.coerceAtMost(75)
+                    if (safe != value) progress = safe
+                    controller?.volume = safe / 100f
+                    if (user) { prefs.edit().putInt("volume", safe).apply(); status.text = if (safe >= 70) "High volume: protect your hearing" else "Volume adjusted" }
+                }
             })
         }
+        root.addView(volume)
+        val effects = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        effects.addView(button("EQUALIZER") { showEqualizer() })
+        effects.addView(button("BASS BOOST") { toggleBass() })
+        effects.addView(button("VIRTUALIZER") { toggleVirtualizer() })
+        root.addView(effects)
+        val utilities = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        utilities.addView(button("SLEEP TIMER") { showSleepTimer() })
+        utilities.addView(button("FADE OUT") { fadeOut() })
+        utilities.addView(button("DRIVING MODE") { toggleDrivingMode() })
+        root.addView(utilities)
+        root.addView(label("MY OFFLINE LIBRARY", 13f, 0xFFB69CFF.toInt()))
+        val scroll = ScrollView(this)
+        library = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(library)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(label("Safe listening: keep volume comfortable and take regular breaks.", 10f, 0xFF9B98A8.toInt()))
+        setContentView(root)
+        renderLibrary()
     }
 
-    private fun selectTrack(i: Int) {
+    private fun connectPlayback() {
+        val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
+        controllerFuture = MediaController.Builder(this, token).buildAsync()
+        controllerFuture?.addListener({
+            try {
+                controller = controllerFuture?.get()
+                controller?.addListener(object : Player.Listener {
+                    override fun onIsPlayingChanged(isPlaying: Boolean) { play.text = if (isPlaying) "PAUSE" else "PLAY" }
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { title.text = mediaItem?.mediaMetadata?.title ?: "NOVA MUSIC"; renderLibrary() }
+                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) { status.text = "This audio file could not be played. Try another file."; play.text = "PLAY" }
+                })
+                controller?.volume = volume.progress / 100f
+                if (tracks.isNotEmpty() && controller?.mediaItemCount == 0) playTrack(0)
+            } catch (_: Exception) { status.text = "Playback service could not start. Please reopen the app." }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun playTrack(i: Int) {
+        val c = controller ?: run { status.text = "Starting player…"; return }
         if (i !in tracks.indices) return
-        index = i
-        try {
-            player?.release()
-            player = MediaPlayer().apply {
-                setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-                setDataSource(this@MainActivity, tracks[i].uri)
-                setOnPreparedListener { it.start(); playButton.text = "PAUSE"; attachEffects(it.audioSessionId); refreshList() }
-                setOnCompletionListener { if (tracks.isNotEmpty()) selectTrack((index + 1) % tracks.size) }
-                setOnErrorListener { _, _, _ -> status.text = "Couldn't play this file. Try another audio format."; true }
-                prepareAsync()
-            }
-            title.text = tracks[i].name
-            status.text = "Loading local audio…"
-        } catch (_: Exception) { status.text = "Unable to open this audio file." }
+        val items = tracks.map { track ->
+            MediaItem.Builder().setUri(track.uri).setMediaMetadata(MediaMetadata.Builder().setTitle(track.name).build()).build()
+        }
+        c.setMediaItems(items, i, 0L)
+        c.prepare()
+        c.play()
+        title.text = tracks[i].name
+        status.text = "Playing from your phone • Offline"
+        renderLibrary()
+    }
+
+    private fun togglePlayback() {
+        val c = controller ?: return
+        if (c.isPlaying) c.pause() else if (c.mediaItemCount > 0) c.play() else if (tracks.isNotEmpty()) playTrack(0) else picker.launch(arrayOf("audio/*"))
+    }
+
+    private fun renderLibrary() {
+        if (!::library.isInitialized) return
+        library.removeAllViews()
+        if (tracks.isEmpty()) library.addView(TextView(this).apply { text = "Your songs will appear here."; setTextColor(-1); setPadding(12) })
+        tracks.forEachIndexed { i, track ->
+            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            row.addView(Button(this).apply {
+                text = (if (controller?.currentMediaItemIndex == i) "▶  " else "♪  ") + track.name
+                isAllCaps = false
+                setOnClickListener { playTrack(i) }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(Button(this).apply {
+                text = if (favourites.contains(track.uri.toString())) "♥" else "♡"
+                setOnClickListener {
+                    val key = track.uri.toString()
+                    if (!favourites.add(key)) favourites.remove(key)
+                    prefs.edit().putStringSet("favourites", favourites.toSet()).apply()
+                    renderLibrary()
+                }
+            })
+            row.addView(Button(this).apply { text = "×"; setOnClickListener {
+                tracks.removeAt(i); saveLibrary(); renderLibrary()
+                if (tracks.isEmpty()) { controller?.stop(); title.text = "Choose music stored on your phone" }
+            } })
+            library.addView(row)
+        }
+        library.addView(Button(this).apply { text = "SHOW FAVOURITES"; setOnClickListener {
+            val names = tracks.filter { favourites.contains(it.uri.toString()) }.map { it.name }
+            AlertDialog.Builder(this@MainActivity).setTitle("Favourite songs").setItems(names.toTypedArray()) { _, which ->
+                val selected = tracks.filter { favourites.contains(it.uri.toString()) }
+                playTrack(tracks.indexOf(selected[which]))
+            }.setNegativeButton("Close", null).show()
+        } })
+    }
+
+    private fun toggleFavourite() {
+        val c = controller ?: return
+        val uri = c.currentMediaItem?.localConfiguration?.uri?.toString() ?: return
+        if (!favourites.add(uri)) favourites.remove(uri)
+        prefs.edit().putStringSet("favourites", favourites.toSet()).apply()
+        status.text = if (favourites.contains(uri)) "Added to favourites" else "Removed from favourites"
+        renderLibrary()
     }
 
     private fun attachEffects(session: Int) {
         try {
             equalizer?.release(); bass?.release(); virtualizer?.release()
             equalizer = Equalizer(0, session).apply { enabled = true }
-            bass = BassBoost(0, session).apply { setStrength(450); enabled = false }
-            virtualizer = Virtualizer(0, session).apply { setStrength(500); enabled = false }
-        } catch (_: Exception) { status.text = "Some audio effects are not supported on this device." }
+            bass = BassBoost(0, session).apply { setStrength(350); enabled = false }
+            virtualizer = Virtualizer(0, session).apply { setStrength(350); enabled = false }
+        } catch (_: Exception) { status.text = "Some sound effects are not supported on this device." }
     }
 
-    private fun togglePlayback() {
-        val p = player
-        if (p == null) { if (tracks.isNotEmpty()) selectTrack(if (index < 0) 0 else index); else picker.launch(arrayOf("audio/*")); return }
-        if (p.isPlaying) pausePlayback() else { p.start(); playButton.text = "PAUSE" }
-    }
-    private fun pausePlayback() { player?.pause(); player?.setVolume(1f, 1f); playButton.text = "PLAY" }
-    private fun set8D(enabled: Boolean) {
-        eightD = enabled
-        if (!enabled) player?.setVolume(1f, 1f)
-        status.text = if (enabled) "8D spatial panning enabled • Headphones recommended" else "Normal stereo playback enabled"
-    }
-    private fun toggleBass() { bass?.let { it.enabled = !it.enabled; status.text = "Bass boost " + if (it.enabled) "enabled" else "disabled" } ?: run { status.text = "Play a song first." } }
-    private fun toggleVirtualizer() { virtualizer?.let { it.enabled = !it.enabled; status.text = "3D virtualizer " + if (it.enabled) "enabled" else "disabled" } ?: run { status.text = "Play a song first." } }
     private fun showEqualizer() {
-        val eq = equalizer ?: run { status.text = "Play a song first."; return }
-        val presets = (0 until eq.numberOfPresets).map { eq.getPresetName(it.toShort()) }
-        if (presets.isEmpty()) { status.text = "No equalizer presets on this device."; return }
-        AlertDialog.Builder(this).setTitle("Equalizer presets").setItems(presets.toTypedArray()) { _, which ->
-            try { eq.usePreset(which.toShort()); status.text = "Preset: " + presets[which] } catch (_: Exception) {}
+        val eq = equalizer
+        if (eq == null) {
+            val session = controller?.audioSessionId ?: 0
+            if (session == 0) { status.text = "Start a song first."; return }
+            attachEffects(session)
+        }
+        val active = equalizer ?: return
+        val names = (0 until active.numberOfPresets).map { active.getPresetName(it.toShort()) }
+        if (names.isEmpty()) { status.text = "No equalizer presets available."; return }
+        AlertDialog.Builder(this).setTitle("Equalizer presets").setItems(names.toTypedArray()) { _, which ->
+            try { active.usePreset(which.toShort()); status.text = "Equalizer: " + names[which] } catch (_: Exception) { status.text = "Preset unavailable" }
         }.show()
     }
+
+    private fun toggleBass() {
+        val session = controller?.audioSessionId ?: 0
+        if (session == 0) { status.text = "Start a song first."; return }
+        if (bass == null) attachEffects(session)
+        bass?.let { it.enabled = !it.enabled; status.text = if (it.enabled) "Bass boost enabled" else "Bass boost disabled" }
+    }
+
+    private fun toggleVirtualizer() {
+        val session = controller?.audioSessionId ?: 0
+        if (session == 0) { status.text = "Start a song first."; return }
+        if (virtualizer == null) attachEffects(session)
+        virtualizer?.let { it.enabled = !it.enabled; status.text = if (it.enabled) "Virtualizer enabled" else "Virtualizer disabled" }
+    }
+
+    private fun showSleepTimer() {
+        val choices = arrayOf("15 minutes", "30 minutes", "45 minutes", "60 minutes", "90 minutes", "Cancel timer")
+        AlertDialog.Builder(this).setTitle("Sleep timer").setItems(choices) { _, which ->
+            sleepTimer?.cancel()
+            if (which == 5) { sleepEndAt = 0L; status.text = "Sleep timer cancelled" }
+            else {
+                val minutes = listOf(15, 30, 45, 60, 90)[which]
+                sleepEndAt = System.currentTimeMillis() + minutes * 60_000L
+                sleepTimer = object : CountDownTimer(minutes * 60_000L, 1000) {
+                    override fun onTick(ms: Long) { status.text = "Sleep timer: " + formatTime(ms) }
+                    override fun onFinish() { fadeOut(); status.text = "Sleep timer finished" }
+                }.start()
+            }
+        }.show()
+    }
+
+    private fun fadeOut() {
+        val c = controller ?: return
+        val start = c.volume
+        val steps = 20
+        for (i in 1..steps) handler.postDelayed({
+            val next = max(0f, start * (1f - i / steps.toFloat()))
+            c.volume = next
+            if (i == steps) c.pause()
+        }, i * 500L)
+        status.text = "Gradually fading out over 10 seconds"
+    }
+
+    private fun toggleDrivingMode() {
+        driving = !driving
+        play.text = if (driving) "▶  PLAY / PAUSE" else if (controller?.isPlaying == true) "PAUSE" else "PLAY"
+        status.text = if (driving) "Driving mode on • Use voice/steering controls; do not handle phone while driving" else "Driving mode off"
+        volume.progress = if (driving) minOf(volume.progress, 60) else volume.progress
+    }
+
+    private fun displayName(uri: Uri): String {
+        var result = "Local audio"
+        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) result = it.getString(0) ?: result
+        }
+        return result
+    }
+
+    private fun saveLibrary() {
+        val json = JSONArray()
+        tracks.forEach { json.put(JSONObject().put("uri", it.uri.toString()).put("name", it.name)) }
+        prefs.edit().putString("library", json.toString()).apply()
+    }
+
+    private fun loadLibrary() {
+        favourites.addAll(prefs.getStringSet("favourites", emptySet()) ?: emptySet())
+        try {
+            val json = JSONArray(prefs.getString("library", "[]"))
+            for (i in 0 until json.length()) {
+                val item = json.getJSONObject(i)
+                val uri = Uri.parse(item.getString("uri"))
+                try { contentResolver.openFileDescriptor(uri, "r")?.close(); tracks.add(Track(uri, item.getString("name"))) } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun formatTime(ms: Long): String {
+        val seconds = (ms / 1000).coerceAtLeast(0)
+        return "%02d:%02d".format(seconds / 60, seconds % 60)
+    }
+
     override fun onDestroy() {
-        handler.removeCallbacks(spatial)
-        player?.release(); player = null
+        handler.removeCallbacks(progress)
+        sleepTimer?.cancel()
         equalizer?.release(); bass?.release(); virtualizer?.release()
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controller = null
         super.onDestroy()
     }
 }
