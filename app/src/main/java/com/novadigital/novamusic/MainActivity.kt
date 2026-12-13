@@ -45,6 +45,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var seek: SeekBar
     private lateinit var volume: SeekBar
     private var seeking = false
+    private var lastPersistAt = 0L
     private var driving = false
     private val prefs by lazy { getSharedPreferences("nova_music", MODE_PRIVATE) }
 
@@ -70,6 +71,10 @@ class MainActivity : ComponentActivity() {
                 time.text = formatTime(c.currentPosition) + " / " + if (duration > 0) formatTime(duration) else "--:--"
                 play.text = if (c.isPlaying) "PAUSE" else "PLAY"
                 title.text = c.mediaMetadata.title?.toString() ?: "Choose music stored on your phone"
+                if (System.currentTimeMillis() - lastPersistAt >= 5000L) {
+                    prefs.edit().putLong("resume_position", c.currentPosition).putInt("queue_index", c.currentMediaItemIndex).apply()
+                    lastPersistAt = System.currentTimeMillis()
+                }
             }
             handler.postDelayed(this, 500)
         }
@@ -187,12 +192,22 @@ class MainActivity : ComponentActivity() {
         val items = tracks.map { track ->
             MediaItem.Builder().setUri(track.uri).setMediaMetadata(MediaMetadata.Builder().setTitle(track.name).build()).build()
         }
+        persistQueue(items, i)
         c.setMediaItems(items, i, 0L)
         c.prepare()
         c.play()
         title.text = tracks[i].name
         status.text = "Playing from your phone • Offline"
         renderLibrary()
+    }
+
+    private fun persistQueue(items: List<MediaItem>, startIndex: Int) {
+        val json = JSONArray()
+        items.forEach { item ->
+            val uri = item.localConfiguration?.uri?.toString() ?: return@forEach
+            json.put(JSONObject().put("uri", uri).put("title", item.mediaMetadata.title?.toString() ?: "Local audio"))
+        }
+        prefs.edit().putString("queue", json.toString()).putInt("queue_index", startIndex).putLong("resume_position", 0L).apply()
     }
 
     private fun togglePlayback() {
@@ -245,6 +260,7 @@ class MainActivity : ComponentActivity() {
                     if (chosen.isEmpty()) status.text = "This playlist has no available songs."
                     else {
                         val items = chosen.map { track -> MediaItem.Builder().setUri(track.uri).setMediaMetadata(MediaMetadata.Builder().setTitle(track.name).build()).build() }
+                        persistQueue(items, 0)
                         controller?.setMediaItems(items)
                         controller?.prepare()
                         controller?.play()
