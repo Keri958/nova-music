@@ -150,6 +150,7 @@ class MainActivity : ComponentActivity() {
         effects.addView(button("EQUALIZER") { showEqualizer() })
         effects.addView(button("BASS BOOST") { toggleBass() })
         effects.addView(button("VIRTUALIZER") { toggleVirtualizer() })
+        effects.addView(button("LOUDNESS") { toggleLoudness() })
         root.addView(effects)
         val utilities = LinearLayout(this).apply { gravity = Gravity.CENTER }
         utilities.addView(button("SLEEP TIMER") { showSleepTimer() })
@@ -373,6 +374,15 @@ class MainActivity : ComponentActivity() {
             true -> "3D virtualizer enabled"
             false -> "3D virtualizer disabled"
             null -> "Start a song first, or virtualizer is unsupported."
+        }
+    }
+
+    private fun toggleLoudness() {
+        val enabled = PlaybackService.toggleLoudness()
+        status.text = when (enabled) {
+            true -> "Loudness enhancement enabled • reduce volume if sound becomes too strong"
+            false -> "Loudness enhancement disabled"
+            null -> "Start a song first, or loudness enhancement is unsupported."
         }
     }
 
