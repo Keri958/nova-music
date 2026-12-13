@@ -4,6 +4,8 @@ import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.Virtualizer
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -12,14 +14,19 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import org.json.JSONArray
+import kotlin.math.max
 
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
+    private val timerHandler = Handler(Looper.getMainLooper())
+    private var timerTask: Runnable? = null
+    private val prefs by lazy { getSharedPreferences("nova_music", MODE_PRIVATE) }
 
     companion object {
         @Volatile var activeAudioSessionId: Int = 0
             private set
+        @Volatile private var serviceInstance: PlaybackService? = null
         private var equalizer: Equalizer? = null
         private var bass: BassBoost? = null
         private var virtualizer: Virtualizer? = null
@@ -62,10 +69,15 @@ class PlaybackService : MediaSessionService() {
             val effect = virtualizer ?: return null
             return try { effect.enabled = !effect.enabled; effect.enabled } catch (_: Exception) { null }
         }
+
+        fun scheduleSleepTimer(minutes: Int) { serviceInstance?.scheduleTimer(minutes) }
+        fun cancelSleepTimer() { serviceInstance?.cancelTimer() }
+        fun fadeOutNow() { serviceInstance?.beginFadeOut() }
     }
 
     override fun onCreate() {
         super.onCreate()
+        serviceInstance = this
         val player = ExoPlayer.Builder(this).build()
         activeAudioSessionId = player.audioSessionId
         prepareEffects(activeAudioSessionId)
@@ -77,11 +89,51 @@ class PlaybackService : MediaSessionService() {
         })
         restoreQueue(player)
         mediaSession = MediaSession.Builder(this, player).build()
+        val endAt = prefs.getLong("sleep_end_at", 0L)
+        if (endAt > System.currentTimeMillis()) {
+            timerTask = Runnable { beginFadeOut() }
+            timerHandler.postDelayed(timerTask!!, endAt - System.currentTimeMillis())
+        } else if (endAt != 0L) {
+            prefs.edit().remove("sleep_end_at").apply()
+        }
+    }
+
+    private fun scheduleTimer(minutes: Int) {
+        cancelTimer()
+        if (minutes <= 0) return
+        prefs.edit().putLong("sleep_end_at", System.currentTimeMillis() + minutes * 60_000L).apply()
+        timerTask = Runnable { beginFadeOut() }
+        timerHandler.postDelayed(timerTask!!, minutes * 60_000L)
+    }
+
+    private fun cancelTimer() {
+        timerTask?.let { timerHandler.removeCallbacks(it) }
+        timerTask = null
+        prefs.edit().remove("sleep_end_at").apply()
+    }
+
+    private fun beginFadeOut() {
+        timerTask?.let { timerHandler.removeCallbacks(it) }
+        timerTask = null
+        prefs.edit().remove("sleep_end_at").apply()
+        val player = mediaSession?.player ?: return
+        val startVolume = player.volume
+        val startedAt = System.currentTimeMillis()
+        val fade = object : Runnable {
+            override fun run() {
+                val fraction = ((System.currentTimeMillis() - startedAt) / 10_000f).coerceIn(0f, 1f)
+                player.volume = max(0f, startVolume * (1f - fraction))
+                if (fraction >= 1f) {
+                    player.pause()
+                    player.volume = startVolume
+                } else timerHandler.postDelayed(this, 250L)
+            }
+        }
+        timerHandler.post(fade)
     }
 
     private fun restoreQueue(player: ExoPlayer) {
         try {
-            val prefs = getSharedPreferences("nova_music", MODE_PRIVATE)
             val saved = JSONArray(prefs.getString("queue", "[]"))
             if (saved.length() == 0) return
             val items = (0 until saved.length()).map { i ->
@@ -101,9 +153,10 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     override fun onDestroy() {
+        timerTask?.let { timerHandler.removeCallbacks(it) }
+        serviceInstance = null
         mediaSession?.run {
             try {
-                val prefs = getSharedPreferences("nova_music", MODE_PRIVATE)
                 prefs.edit().putLong("resume_position", player.currentPosition)
                     .putInt("queue_index", player.currentMediaItemIndex).apply()
             } catch (_: Exception) {}
