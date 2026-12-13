@@ -12,6 +12,7 @@ import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.view.setPadding
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -259,7 +260,7 @@ class MainActivity : ComponentActivity() {
     private fun showEqualizer() {
         val eq = equalizer
         if (eq == null) {
-            val session = controller?.audioSessionId ?: 0
+            val session = PlaybackService.activeAudioSessionId
             if (session == 0) { status.text = "Start a song first."; return }
             attachEffects(session)
         }
