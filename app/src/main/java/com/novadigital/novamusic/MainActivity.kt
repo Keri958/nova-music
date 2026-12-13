@@ -1,6 +1,7 @@
 package com.novadigital.novamusic
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.audiofx.BassBoost
