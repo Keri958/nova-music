@@ -155,6 +155,7 @@ class MainActivity : ComponentActivity() {
         utilities.addView(button("SLEEP TIMER") { showSleepTimer() })
         utilities.addView(button("FADE OUT") { fadeOut() })
         utilities.addView(button("DRIVING MODE") { toggleDrivingMode() })
+        utilities.addView(button("PLAYBACK SPEED") { showPlaybackSpeed() })
         root.addView(utilities)
         root.addView(label("MY OFFLINE LIBRARY", 13f, 0xFFB69CFF.toInt()))
         val scroll = ScrollView(this)
@@ -342,6 +343,15 @@ class MainActivity : ComponentActivity() {
     private fun fadeOut() {
         PlaybackService.fadeOutNow()
         status.text = "Gradually fading out over 10 seconds"
+    }
+
+    private fun showPlaybackSpeed() {
+        val speeds = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
+        val labels = speeds.map { it.toString() + "×" }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Playback speed").setItems(labels) { _, which ->
+            controller?.setPlaybackSpeed(speeds[which], 1f)
+            status.text = "Playback speed: " + labels[which]
+        }.show()
     }
 
     private fun toggleDrivingMode() {
