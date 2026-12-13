@@ -21,7 +21,6 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import android.app.AlertDialog
-import android.os.CountDownTimer
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.max
@@ -34,8 +33,6 @@ class MainActivity : ComponentActivity() {
     private val playlists = linkedMapOf<String, MutableList<String>>()
     private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
-    private var sleepTimer: CountDownTimer? = null
-    private var sleepEndAt = 0L
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var title: TextView
     private lateinit var status: TextView
@@ -330,29 +327,20 @@ class MainActivity : ComponentActivity() {
 
     private fun showSleepTimer() {
         val choices = arrayOf("15 minutes", "30 minutes", "45 minutes", "60 minutes", "90 minutes", "Cancel timer")
-        AlertDialog.Builder(this).setTitle("Sleep timer").setItems(choices) { _, which ->
-            sleepTimer?.cancel()
-            if (which == 5) { sleepEndAt = 0L; status.text = "Sleep timer cancelled" }
-            else {
+        AlertDialog.Builder(this).setTitle("Sleep timer (continues with screen off)").setItems(choices) { _, which ->
+            if (which == 5) {
+                PlaybackService.cancelSleepTimer()
+                status.text = "Sleep timer cancelled"
+            } else {
                 val minutes = listOf(15, 30, 45, 60, 90)[which]
-                sleepEndAt = System.currentTimeMillis() + minutes * 60_000L
-                sleepTimer = object : CountDownTimer(minutes * 60_000L, 1000) {
-                    override fun onTick(ms: Long) { status.text = "Sleep timer: " + formatTime(ms) }
-                    override fun onFinish() { fadeOut(); status.text = "Sleep timer finished" }
-                }.start()
+                PlaybackService.scheduleSleepTimer(minutes)
+                status.text = "Sleep timer set for $minutes minutes. It will work in the background."
             }
         }.show()
     }
 
     private fun fadeOut() {
-        val c = controller ?: return
-        val start = c.volume
-        val steps = 20
-        for (i in 1..steps) handler.postDelayed({
-            val next = max(0f, start * (1f - i / steps.toFloat()))
-            c.volume = next
-            if (i == steps) c.pause()
-        }, i * 500L)
+        PlaybackService.fadeOutNow()
         status.text = "Gradually fading out over 10 seconds"
     }
 
@@ -403,7 +391,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(progress)
-        sleepTimer?.cancel()
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controller = null
         super.onDestroy()
